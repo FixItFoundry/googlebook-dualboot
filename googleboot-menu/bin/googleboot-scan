@@ -139,27 +139,53 @@ unlock_luks() {
     return 0
   fi
 
-  [[ -n "$pass" ]] || { echo "Error: empty LUKS passphrase" >&2; return 1; }
-
-  printf '%s' "$pass" > "$KEY_FILE"
-  chmod 600 "$KEY_FILE"
+  local key_file="$KEY_FILE" opts=discard
+  if [[ ${1:-} == --unlock-saved ]]; then
+    local name source key options rest
+    [[ -r /etc/crypttab ]] || return 1
+    key_file=""
+    while read -r name source key options rest; do
+      [[ -n "$name" && "$name" != \#* ]] || continue
+      [[ ( -n "$uuid" && "$source" == "UUID=$uuid" ) || "$source" -ef "$dev" ]] || continue
+      [[ "$key" == /* && -f "$key" && -s "$key" ]] || return 1
+      # Leave one-use keys to the distro's cryptsetup service.
+      [[ ",$options," != *,keyfile-erase,* && ",$options," != *,keyfile-erase=*,* ]] || return 1
+      key_file="$key"
+      opts="${options%%#*}"
+      break
+    done < /etc/crypttab
+    [[ -n "$key_file" ]] || return 1
+  else
+    [[ -n "$pass" ]] || { echo "Error: empty LUKS passphrase" >&2; return 1; }
+    (umask 077; printf '%s' "$pass" > "$KEY_FILE") || return 1
+  fi
 
   local rc=1
   if [[ -x /usr/bin/systemd-cryptsetup ]]; then
-    /usr/bin/systemd-cryptsetup attach "$mapper_name" "$dev" "$KEY_FILE" discard
+    /usr/bin/systemd-cryptsetup attach "$mapper_name" "$dev" "$key_file" "${opts:+$opts,}headless"
     rc=$?
   elif command -v cryptsetup >/dev/null 2>&1; then
-    cryptsetup open "$dev" "$mapper_name" --key-file "$KEY_FILE" --allow-discards
+    local -a flags=() options_list
+    local opt
+    IFS=, read -ra options_list <<< "$opts"
+    for opt in "${options_list[@]}"; do
+      case "$opt" in
+        discard) flags+=(--allow-discards) ;;
+        luks|defaults|x-initrd.attach) ;;
+        *) return 1 ;;
+      esac
+    done
+    cryptsetup open "$dev" "$mapper_name" --batch-mode --key-file "$key_file" "${flags[@]}"
     rc=$?
   fi
-  rm -f "$KEY_FILE"
+  [[ ${1:-} == --unlock-saved ]] || rm -f "$KEY_FILE"
 
   if [[ $rc -eq 0 ]]; then
     # Alias to /etc/crypttab target name (e.g. Ubuntu dm_crypt-0 / nvme0n1p32_crypt or Arch cryptroot)
     if [[ -s /etc/crypttab ]]; then
       while read -r cname cdev _rest; do
         [[ -z "$cname" || "$cname" == \#* || "$cname" == "$mapper_name" ]] && continue
-        if [[ "$cdev" == "UUID=$uuid" || "$cdev" == "$dev" ]]; then
+        if [[ ( -n "$uuid" && "$cdev" == "UUID=$uuid" ) || "$cdev" -ef "$dev" ]]; then
           ln -snf "$mapper_name" "/dev/mapper/$cname" 2>/dev/null || true
         fi
       done < /etc/crypttab
@@ -435,14 +461,14 @@ case "${1:---list}" in
   --list)
     scan_entries
     ;;
-  --unlock)
-    unlock_luks
+  --unlock|--unlock-saved)
+    unlock_luks "$1"
     ;;
   --boot)
     boot_entry "${2:?Missing entry ID}"
     ;;
   *)
-    echo "Usage: $0 [--list | --unlock | --boot <id>]" >&2
+    echo "Usage: $0 [--list | --unlock | --unlock-saved | --boot <id>]" >&2
     exit 1
     ;;
 esac

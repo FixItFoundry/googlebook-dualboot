@@ -1582,10 +1582,7 @@ int main(int argc, char **argv) {
         if (timer_active && (now - last_tick) >= 1) {
             remaining -= (int)(now - last_tick);
             last_tick = now;
-            if (remaining <= 0) {
-                if (entries[selected].needs_luks) { luks_modal = true; timer_active = false; }
-                else break;
-            }
+            if (remaining <= 0) goto select_entry;
         }
         if (pr > 0) {
             for (int i = 0; i < ev_count; i++) {
@@ -1621,8 +1618,7 @@ int main(int argc, char **argv) {
                                 selected = 0;
                             } else if (entries[selected].group == 2) {
                                 snprintf(status_msg, sizeof(status_msg), "This kernel needs kexec, which is not in this boot image");
-                            } else if (entries[selected].needs_luks) { luks_modal = true; luks_pass[0] = '\0'; status_msg[0] = '\0'; }
-                            else goto do_boot;
+                            } else goto select_entry;
                         } else if (ev.code == KEY_ESC) {
                             if (!advanced) return 0;
                             advanced = false;
@@ -1642,6 +1638,7 @@ int main(int argc, char **argv) {
                             setenv("GOOGLEBOOT_LUKS_PASS", luks_pass, 1);
                             setenv("GOOGLEBOOT_LUKS_DEV", entries[selected].luks_dev, 1);
                             int urc = system("/usr/local/bin/googleboot-scan --unlock");
+                            unsetenv("GOOGLEBOOT_LUKS_PASS");
                             if (urc == 0) {
                                 snprintf(status_msg, sizeof(status_msg), "Disk unlocked • Starting operating system...");
                                 render_ui(&cv, &theme, entries, count, selected,
@@ -1697,6 +1694,17 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        continue;
+
+select_entry:
+        if (!entries[selected].needs_luks) goto do_boot;
+        if (setenv("GOOGLEBOOT_LUKS_DEV", entries[selected].luks_dev, 1) == 0 &&
+            system("/usr/local/bin/googleboot-scan --unlock-saved") == 0)
+            goto do_boot;
+        luks_modal = true;
+        timer_active = false;
+        luks_pass[0] = '\0';
+        status_msg[0] = '\0';
     }
 
 do_boot:
@@ -1706,8 +1714,6 @@ do_boot:
         gpt_switch_slot(disk_path, "android-once", true);
     }
     if (entries[selected].action_cmd[0]) {
-        if (entries[selected].needs_luks && luks_pass[0])
-            setenv("GOOGLEBOOT_LUKS_PASS", luks_pass, 1);
         execl("/bin/sh", "sh", "-c", entries[selected].action_cmd, (char *)NULL);
     }
 #endif

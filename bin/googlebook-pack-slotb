@@ -366,7 +366,7 @@ done
 
 if [[ -n "$OUTPUT_DIR" ]]; then
   mkdir -p "$OUTPUT_DIR"
-  cp "$W/boot_b.img" "$W/init_boot_b.img" "$W/vendor_boot_b.img" "$OUTPUT_DIR/"
+  install -m 600 "$W/boot_b.img" "$W/init_boot_b.img" "$W/vendor_boot_b.img" "$OUTPUT_DIR/"
   log "images saved to $OUTPUT_DIR; no partitions, modules/config, hooks or backups updated"
   exit 0
 fi
@@ -386,7 +386,7 @@ done
 # for restoring Linux Slot B (and promoting Android OTAs via googlebook-restore-slotb).
 if [[ -d /boot ]]; then
   mkdir -p /boot/slotb-backup
-  cp -f "$W/boot_b.img" "$W/init_boot_b.img" "$W/vendor_boot_b.img" /boot/slotb-backup/
+  install -m 600 "$W/boot_b.img" "$W/init_boot_b.img" "$W/vendor_boot_b.img" /boot/slotb-backup/
   for rscript in "$SELF_DIR/bin/googlebook-restore-slotb" "/usr/local/bin/googlebook-restore-slotb" "/usr/share/omarchy/bin/googlebook-restore-slotb"; do
     if [[ -f "$rscript" ]]; then
       cp -f "$rscript" /boot/slotb-backup/googlebook-restore-slotb

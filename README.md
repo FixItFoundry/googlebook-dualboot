@@ -154,7 +154,7 @@ sudo ./scripts/shrink-googlebook-userdata.sh /dev/nvme0n1 200
 ## 4. Switching Between Googlebook OS / Android 17 (Slot A) and Linux (Slot B)
 
 ### From the Graphical `googleboot-menu` Bootloader
-At every boot on Slot B, **`googleboot-menu`** renders a native `2880x1800` graphical boot selector where you can choose **Fedora / Linux** (with integrated LUKS2 passphrase unlock) or **Googlebook OS** (one firmware try for Slot A). Android can keep A active after startup. See the [slot switching guide](docs/ANY_DISTRO_AND_OS_SWITCHING.md#switching-slots).
+At every boot on Slot B, **`googleboot-menu`** renders a native `2880x1800` graphical boot selector where you can choose **Fedora / Linux** (with integrated LUKS2 passphrase unlock) or **Googlebook OS** (one firmware try for Slot A). Stock .286.R2 can keep A active after startup. The optional [return image](docs/ANY_DISTRO_AND_OS_SWITCHING.md#return-to-fedora-with-android-restart) recognizes this selection and restores Fedora as the next default.
 
 ### From the Linux CLI (No External Computer Required)
 Use [`googlebook-switch-slot`](bin/googlebook-switch-slot) (or its alias `boot-android`):

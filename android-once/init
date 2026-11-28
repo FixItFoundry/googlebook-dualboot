@@ -1,0 +1,76 @@
+#!/gb/busybox sh
+B=/gb/busybox
+cgpt() { /gb/lib/ld.so --library-path /gb/lib /gb/cgpt "$@"; }
+tables() {
+    "$B" dd if=/gb/nvme0n1 of=/gb/check-primary bs=512 count=34 2>/dev/null &&
+    "$B" dd if=/gb/nvme0n1 of=/gb/check-backup bs=512 skip="$last" count=33 2>/dev/null &&
+    "$B" cmp -s /gb/check-primary "/gb/$1.primary" && "$B" cmp -s /gb/check-backup "/gb/$1.backup"
+}
+prepare() (
+    set -eu
+    "$B" mount -t proc proc /gb/proc
+    "$B" mount -t sysfs sysfs /gb/sys
+    sys=/gb/sys
+    [ "$("$B" cat "$sys/class/dmi/id/board_name")" = Moonstone ]
+    [ "$("$B" cat "$sys/class/dmi/id/bios_version")" = Google_Moonstone.16650.163.0 ]
+    # Firmware can provide these boot parameters through cmdline or Linux bootconfig.
+    "$B" tr ' ' '\n' </gb/proc/cmdline >/gb/args
+    if [ -r /gb/proc/bootconfig ]; then "$B" tr -d ' "' </gb/proc/bootconfig >>/gb/args; fi
+    "$B" grep -qx 'androidboot.slot_suffix=_a' /gb/args
+    ! "$B" grep -qx 'androidboot.slot_suffix=_b' /gb/args || exit 1
+    "$B" grep -qx 'androidboot.force_normal_boot=1' /gb/args
+    for i in $("$B" seq 1 80); do
+        [ -r "$sys/class/block/nvme0n1p24/dev" ] && break
+        "$B" sleep 0.1
+    done
+    [ "$("$B" tr -d ' \n' <"$sys/class/nvme/nvme0/serial")" = "$("$B" tr -d ' \n' </gb/serial.expected)" ]
+    [ "$("$B" cat "$sys/class/block/nvme0n1/size")" = "$("$B" cat /gb/sectors)" ]
+    [ "$("$B" cat "$sys/class/block/nvme0n1/queue/logical_block_size")" = 512 ]
+    for node in nvme0n1 nvme0n1p11 nvme0n1p13 nvme0n1p14 nvme0n1p15 nvme0n1p16 nvme0n1p19 nvme0n1p20 nvme0n1p21 nvme0n1p22 nvme0n1p23 nvme0n1p24; do
+        dev=$("$B" cat "$sys/class/block/$node/dev")
+        "$B" mknod "/gb/$node" b "${dev%:*}" "${dev#*:}"
+    done
+    sectors=$("$B" cat /gb/sectors)
+    last=$((sectors-33))
+    "$B" mount -t ext4 -o ro,noload,nosuid,nodev,noexec /gb/nvme0n1p11 /gb/request
+    token=/gb/request/.googlebook-android-once
+    if [ -e "$token" ] || [ -L "$token" ]; then
+        [ -f "$token" ] && [ ! -L "$token" ] && "$B" cmp -s "$token" /gb/token || exit 1
+        if tables spent; then state=spent; elif tables armed; then state=armed
+        elif tables menu-spent; then state=menu-spent; elif tables menu-armed; then state=menu-armed
+        else exit 1; fi
+        consume=true
+    else
+        enrolled=/gb/request/.googlebook-android-once-menu
+        [ -f "$enrolled" ] && [ ! -L "$enrolled" ] && "$B" cmp -s "$enrolled" /gb/token || exit 1
+        if tables menu-spent; then state=menu-spent; elif tables menu-armed; then state=menu-armed
+        else exit 1; fi
+        consume=false
+    fi
+    cd /gb
+    "$B" sha256sum -c images.sha256 >/dev/null
+    "$B" dd if=nvme0n1p24 of=bootcmd bs=32 count=1 2>/dev/null
+    "$B" dd if=nvme0n1p24 of=snapshot bs=1 skip=32768 count=6 2>/dev/null
+    "$B" cmp -s bootcmd idle-command && "$B" cmp -s snapshot idle-snapshot || exit 1
+    "$B" umount /gb/request
+    if [ "$consume" = true ]; then
+        "$B" mount -t ext4 -o rw,nosuid,nodev,noexec /gb/nvme0n1p11 /gb/request
+        [ -f "$token" ] && [ ! -L "$token" ] && "$B" cmp -s "$token" /gb/token || exit 1
+        "$B" rm "$token"
+        "$B" sync
+        "$B" umount /gb/request
+    fi
+    tables "$state"
+    cgpt add -i 15 -P 1 /gb/nvme0n1
+    "$B" sync
+    tables "$state-ready"
+)
+prepare
+case $? in 0) outcome=prepared ;; *) outcome=deferred ;; esac
+"$B" umount /gb/request 2>/dev/null
+"$B" umount /gb/sys 2>/dev/null
+"$B" umount /gb/proc 2>/dev/null
+"$B" mknod /gb/kmsg c 1 11 2>/dev/null
+echo "<5>googlebook-android-once $outcome" >/gb/kmsg
+if "$B" mv -f /aini /init; then exec /init "$@"; fi
+exec -a /init /aini "$@"

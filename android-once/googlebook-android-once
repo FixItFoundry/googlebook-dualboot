@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Prepare, install, arm or restore the Moonstone .286.R2 Android-once ramdisk."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+from image import ARMED, BASE, FIRMWARE, IDLE_SNAPSHOT, PARTITIONS, STOCK_A
+from image import build, require, trial_tables, validate_baseline
+
+STATE = Path("/var/lib/googlebook-android-once")
+DISK = Path("/dev/nvme0n1")
+BLOCK = Path("/sys/class/block/nvme0n1")
+BOOT = Path("/boot")
+REQUEST = ".googlebook-android-once"
+MENU = ".googlebook-android-once-menu"
+
+
+def device(n):
+    return Path(f"{DISK}p{n}")
+
+
+def read_at(path, offset, size):
+    with path.open("rb") as f:
+        f.seek(offset)
+        data = f.read(size)
+    require(len(data) == size, f"short read from {path}")
+    return data
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def disk_state():
+    dmi = Path("/sys/class/dmi/id")
+    require((dmi/"board_name").read_text().strip() == "Moonstone" and
+            (dmi/"bios_version").read_text().strip() == FIRMWARE, "unsupported board or firmware")
+    mount = subprocess.check_output(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "--mountpoint", BOOT], text=True)
+    require(mount.split() == [str(device(11)), "ext4"], "expected ext4 /boot on p11")
+    require((BLOCK/"queue/logical_block_size").read_text().strip() == "512", "expected 512-byte sectors")
+    require((BLOCK/"nvme0n1p18/size").read_text().strip() == "16384", "expected 8 MiB init_boot_a")
+    for n, label in {**PARTITIONS, 24: "misc"}.items():
+        require((Path("/dev/disk/by-partlabel")/label).resolve(strict=True) == device(n),
+                f"unexpected device for {label}")
+    require(read_at(device(24), 0, 32) == bytes(32) and
+            read_at(device(24), 32768, 6) == IDLE_SNAPSHOT, "boot command or snapshot pending")
+    sectors = int((BLOCK/"size").read_text())
+    serial = Path("/sys/class/nvme/nvme0/serial").read_bytes()
+    require(serial.strip(), "missing NVMe serial")
+    tables = read_at(DISK, 0, 34*512), read_at(DISK, (sectors-33)*512, 33*512)
+    return sectors, serial, tables
+
+
+def companion_hashes():
+    return {label: digest(device(n)) for n, label in PARTITIONS.items() if n != 18}
+
+
+def installed_tools():
+    paths = {"lib/ld.so": "/lib64/ld-linux-x86-64.so.2", "lib/libc.so.6": "/lib64/libc.so.6",
+             "lib/libuuid.so.1": "/lib64/libuuid.so.1"}
+    for name in ("busybox", "cgpt"):
+        path = shutil.which(name)
+        require(path, f"{name} is required")
+        paths[name] = path
+    return {name: Path(path).read_bytes() for name, path in paths.items()}
+
+
+def check_tools(staging, tools, sectors, baseline):
+    # Exercise the exact guest binaries without the host's loader or shared libraries.
+    with tempfile.TemporaryDirectory(dir=staging) as tmp:
+        root = Path(tmp)
+        for name, data in tools.items():
+            path = root/"gb"/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o700)
+        applets = subprocess.check_output(["chroot", root, "/gb/busybox", "--list"], text=True).split()
+        needed = set("sh cat cmp dd grep mknod mount mv rm seq sha256sum sleep sync tr umount".split())
+        require(needed.issubset(applets), "BusyBox lacks a required applet")
+        disk = root/"disk"
+        with disk.open("wb") as f:
+            f.write(baseline[0])
+            f.seek((sectors-33)*512)
+            f.write(baseline[1])
+        subprocess.run(["chroot", root, "/gb/lib/ld.so", "--library-path", "/gb/lib", "/gb/cgpt",
+                        "add", "-i", "15", "-P", "15", "-T", "1", "-S", "0", "/disk"], check=True)
+        result = read_at(disk, 0, 34*512), read_at(disk, (sectors-33)*512, 33*512)
+        require(result == trial_tables(baseline, ARMED), "cgpt changed unexpected GPT bytes")
+
+
+def prepare(kit):
+    sectors, serial, baseline = disk_state()
+    validate_baseline(baseline, sectors)
+    require(not kit.exists() and not any(os.path.lexists(BOOT/p) for p in (REQUEST, MENU)), "existing kit or pending request")
+    stock = device(18).read_bytes()
+    hashes = companion_hashes()
+    hashes["init_boot_a"] = hashlib.sha256(stock).hexdigest()
+    require(all(hashes[name] == expected for name, expected in STOCK_A.items()), "stock A build changed")
+    kernel = BOOT / ("vmlinuz-" + os.uname().release)
+    header = read_at(device(14), 0, 4096)
+    require(header[:8] == b"ANDROID!" and struct.unpack_from("<I", header, 40)[0] == 4 and
+            0 < kernel.stat().st_size == struct.unpack_from("<I", header, 8)[0] <= 64*1024*1024 and
+            read_at(device(14), 4096, kernel.stat().st_size) == kernel.read_bytes(),
+            "boot_b does not contain the running Fedora kernel")
+    token = ("Moonstone Android once\n" + secrets.token_hex(32) + "\n").encode()
+    tools = installed_tools()
+    image = build(stock, baseline, sectors, serial, hashes, token, tools)
+    with tempfile.TemporaryDirectory(dir=kit.parent) as work:
+        staging = Path(work)/"kit"
+        staging.mkdir(mode=0o700)
+        check_tools(staging, tools, sectors, baseline)
+        files = {"stock.img": stock, "return.img": image, "token": token,
+                 "primary": baseline[0], "backup": baseline[1], "serial": serial}
+        for name, data in files.items():
+            (staging/name).write_bytes(data)
+        metadata = {"sectors": sectors, "hashes": hashes,
+                    "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
+        (staging/"manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        # Recovery must survive a power loss before the live partition is first written.
+        for path in staging.iterdir():
+            with path.open("rb") as f:
+                os.fsync(f.fileno())
+        sync_dir(staging)
+        staging.rename(kit)
+        sync_dir(kit.parent)
+    print(f"Prepared return image and full stock backup in {kit}")
+
+
+def matching_request(path, token):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+            state = os.fstat(f.fileno())
+            require(stat.S_ISREG(state.st_mode) and state.st_size == len(token) and
+                    f.read(len(token)+1) == token, "foreign Android-once request")
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def publish(path, token):
+    if not matching_request(path, token):
+        with tempfile.NamedTemporaryFile(dir=path.parent) as f:
+            f.write(token)
+            f.flush()
+            os.fsync(f.fileno())
+            os.link(f.name, path)
+    sync_dir(path.parent)
+    require(matching_request(path, token), "request readback failed")
+
+
+def interrupted(data, prefix, suffix):
+    if len(data) != len(prefix) or len(data) != len(suffix):
+        return False
+    for at in range(0, len(data), 512):
+        if data[at:at+512] != prefix[at:at+512]:
+            return at > 0 and data[at:] == suffix[at:]
+    return False
+
+
+def operate(kit, action):
+    sectors, serial, tables = disk_state()
+    manifest = json.loads((kit/"manifest.json").read_text())
+    for name in ("stock.img", "return.img", "primary", "backup", "token", "serial"):
+        require(digest(kit/name) == manifest["files"][name], f"damaged kit file {name}")
+    require(sectors == manifest["sectors"] and serial == (kit/"serial").read_bytes(), "drive changed")
+    baseline = (kit/"primary").read_bytes(), (kit/"backup").read_bytes()
+    validate_baseline(baseline, sectors)
+    menu_base = trial_tables(baseline, BASE, menu=True)
+    flags = (BASE, ARMED, 0, 1, 0x11) if action == "restore" else (BASE, ARMED)
+    for base in (baseline, menu_base):
+        if any(tables == trial_tables(base, value) for value in flags):
+            break
+    else:
+        raise ValueError("unexpected GPT state")
+    armed = trial_tables(base, ARMED)
+    hashes = companion_hashes()
+    require(all(value == manifest["hashes"][label] for label, value in hashes.items()), "slot images changed")
+    stock, image = (kit/"stock.img").read_bytes(), (kit/"return.img").read_bytes()
+    current = device(18).read_bytes()
+    require(hashlib.sha256(stock).hexdigest() == STOCK_A["init_boot_a"] and
+            len(stock) == len(image) == len(current), "invalid p18 recovery image or partition size")
+    token = (kit/"token").read_bytes()
+    request = BOOT / REQUEST
+    pending = matching_request(request, token)
+    enrolled = matching_request(BOOT/MENU, token)
+    if action == "arm":
+        require(current == image and (tables == base or pending), "return image or request missing")
+        publish(request, token)
+        if tables != armed:
+            set_slot(tables, ARMED, armed)
+        print("Android armed for one boot. Reboot Fedora, then use Restart in Googlebook OS.")
+        return
+
+    if action == "install":
+        require(tables == base and not pending and current in (stock, image), "unexpected install state")
+        desired = image
+    else:
+        require(current in (stock, image) or interrupted(current, stock, image) or
+                interrupted(current, image, stock), "unknown p18 contents")
+        if tables != base:
+            set_slot(tables, BASE, base)
+        if pending:
+            request.unlink()
+        if enrolled:
+            (BOOT/MENU).unlink()
+        sync_dir(BOOT)
+        desired = stock
+    if current != desired:
+        with device(18).open("r+b", buffering=0) as f:
+            require(f.write(desired) == len(desired), "short p18 write")
+            os.fsync(f.fileno())
+    require(device(18).read_bytes() == desired and disk_state()[2] == base, "image or GPT readback failed")
+    if action == "install":
+        publish(BOOT/MENU, token)
+    print(f"{action} verified. Fedora remains the default.")
+
+
+def set_slot(before, flags, expected):
+    require(disk_state()[2] == before, "GPT changed before slot selection")
+    subprocess.run(["cgpt", "add", "-i", "15", "-P", str(flags & 15), "-T", str((flags >> 4) & 15),
+                    "-S", str(flags >> 8), DISK], check=True)
+    require(disk_state()[2] == expected, "GPT readback failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("prepare", "install", "arm", "restore"))
+    action = parser.parse_args().action
+    require(os.geteuid() == 0, "run from the installed Fedora system as root")
+    os.umask(0o077)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    state = STATE.lstat()
+    require(stat.S_ISDIR(state.st_mode) and state.st_uid == 0 and not state.st_mode & 0o077,
+            "state directory must be private and owned by root")
+    lock = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if action == "prepare":
+            prepare(STATE/"kit")
+        else:
+            operate(STATE/"kit", action)
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

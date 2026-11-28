@@ -55,14 +55,25 @@ set_slot_attrs() {
   sgdisk "${args[@]}" "$DISK" >/dev/null
 }
 
+boot_priority() {
+  [[ $1 =~ ^[[:xdigit:]]{16}$ ]] || { echo "Invalid GPT attribute flags: $1" >&2; return 1; }
+  local flags=$((16#${1:0:4}))
+  # Depthcharge skips entries with neither a successful boot nor remaining tries.
+  if (( flags & 0x1f0 )); then echo $((flags & 15)); else echo 0; fi
+}
+
 show_status() {
-  local attr_a attr_b
+  local attr_a attr_b priority_a priority_b
   attr_a=$(attr_of "$P_VBMETA_A")
   attr_b=$(attr_of "$P_VBMETA_B")
   echo "Disk: $DISK"
   echo "  Slot A (Android / boot_a p${P_BOOT_A:-?}, vbmeta_a p$P_VBMETA_A): $attr_a"
   echo "  Slot B (Linux   / boot_b p${P_BOOT_B:-?}, vbmeta_b p$P_VBMETA_B): $attr_b"
-  if [[ "$attr_a" > "$attr_b" ]]; then
+  priority_a=$(boot_priority "$attr_a")
+  priority_b=$(boot_priority "$attr_b")
+  if (( priority_a == 0 && priority_b == 0 )); then
+    echo "Neither vbmeta slot is eligible to boot."
+  elif (( priority_a > priority_b || (priority_a == priority_b && P_VBMETA_A < P_VBMETA_B) )); then
     echo "Active boot slot: A (Android / Aluminum OS)"
   else
     echo "Active boot slot: B (Linux)"
@@ -89,7 +100,7 @@ case "$ACTION" in
     # Slot A: priority=15, tries=1, successful=0 (001f000000000000)
     # Slot B: priority=14, tries=0, successful=1 (010e000000000000)
     set_slot_attrs "001f000000000000" "010e000000000000"
-    echo "Armed one-shot boot to Slot A (Android) with automatic fallback to Slot B (Linux)."
+    echo "Armed one firmware try for Slot A. Android can keep A active after startup."
     show_status
     if (( REBOOT )); then systemctl reboot; fi
     ;;

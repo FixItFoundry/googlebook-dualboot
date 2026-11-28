@@ -310,7 +310,7 @@ scan_entries() {
   fi
 
   # 2. Googlebook OS (Android 17 Slot A One-Shot Boot)
-  echo "android|Googlebook OS|Android 17 • Slot A (One-Shot)|android|0||/usr/local/bin/googleboot-scan --boot android"
+  echo "android|Googlebook OS|Slot A may stay active|android|0||/usr/local/bin/googleboot-scan --boot android"
 
   # 3. Windows 11 Bare-Metal (via U-Boot EFI / EDK2 UEFI Bridge payload)
   if [[ -f "$BOOT_MNT/uefi-bridge.bzImage" ]]; then
@@ -387,9 +387,12 @@ boot_entry() {
     android)
       umount "$BOOT_MNT" 2>/dev/null || true
       if [[ -x /usr/local/bin/googleboot-menu ]]; then
-        /usr/local/bin/googleboot-menu --switch-slot android-once --disk "$DISK" --reboot
+        exec /usr/local/bin/googleboot-menu --switch-slot android-once --disk "$DISK" --reboot
       elif [[ -x /usr/local/bin/googlebook-switch-slot ]]; then
-        /usr/local/bin/googlebook-switch-slot android-once --reboot
+        GOOGLEBOOK_DISK="$DISK" /usr/local/bin/googlebook-switch-slot android-once || return 1
+      else
+        echo "Cannot select Slot A: no slot switcher installed." >&2
+        return 1
       fi
       sync
       reboot -f 2>/dev/null || echo b > /proc/sysrq-trigger

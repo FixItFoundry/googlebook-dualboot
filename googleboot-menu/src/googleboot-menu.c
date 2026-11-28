@@ -517,8 +517,9 @@ static void prettify_label(const char *in, char *out, size_t out_sz, bool is_sub
         snprintf(out, out_sz, "Fedora 44 • Omarchy Hyprland");
         return;
     }
-    if (strcasecmp(in, "ALUMINUM OS - SLOT A (ONE-SHOT)") == 0 || strcasecmp(in, "ANDROID 17 - SLOT A (ONE-SHOT)") == 0) {
-        snprintf(out, out_sz, "Android 17 • Slot A (One-Shot)");
+    if (strcasecmp(in, "ALUMINUM OS - SLOT A (ONE-SHOT)") == 0 || strcasecmp(in, "ANDROID 17 - SLOT A (ONE-SHOT)") == 0 ||
+        strcasecmp(in, "Android 17 • Slot A (One-Shot)") == 0) {
+        snprintf(out, out_sz, "Slot A may stay active");
         return;
     }
     if (strcasecmp(in, "UEFI BRIDGE -> BOOTMGFW.EFI") == 0) {
@@ -1352,7 +1353,7 @@ static int load_boot_entries(boot_entry_t *entries, int max_entries, const char 
 
         snprintf(entries[1].id, sizeof(entries[1].id), "android");
         snprintf(entries[1].title, sizeof(entries[1].title), "Googlebook OS");
-        snprintf(entries[1].subtitle, sizeof(entries[1].subtitle), "Android 17 • Slot A (One-Shot)");
+        snprintf(entries[1].subtitle, sizeof(entries[1].subtitle), "Slot A may stay active");
         snprintf(entries[1].os_type, sizeof(entries[1].os_type), "android");
         entries[1].needs_luks = false;
         snprintf(entries[1].action_cmd, sizeof(entries[1].action_cmd), "/usr/local/bin/googleboot-scan --boot android");
@@ -1711,7 +1712,7 @@ do_boot:
     ioctl(drm_fd, DRM_IOCTL_DROP_MASTER, 0);
     close(drm_fd);
     if (strcmp(entries[selected].id, "android") == 0 || strcmp(entries[selected].os_type, "android") == 0) {
-        gpt_switch_slot(disk_path, "android-once", true);
+        return gpt_switch_slot(disk_path, "android-once", true);
     }
     if (entries[selected].action_cmd[0]) {
         execl("/bin/sh", "sh", "-c", entries[selected].action_cmd, (char *)NULL);

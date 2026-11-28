@@ -154,7 +154,7 @@ sudo ./scripts/shrink-googlebook-userdata.sh /dev/nvme0n1 200
 ## 4. Switching Between Googlebook OS / Android 17 (Slot A) and Linux (Slot B)
 
 ### From the Graphical `googleboot-menu` Bootloader
-At every boot on Slot B, **`googleboot-menu`** renders a native `2880x1800` graphical boot selector where you can choose **Fedora / Linux** (with integrated LUKS2 passphrase unlock) or **Googlebook OS** (one-shot reboot into Slot A while keeping Slot B as the default next boot).
+At every boot on Slot B, **`googleboot-menu`** renders a native `2880x1800` graphical boot selector where you can choose **Fedora / Linux** (with integrated LUKS2 passphrase unlock) or **Googlebook OS** (one firmware try for Slot A). Android can keep A active after startup. See the [slot switching guide](docs/ANY_DISTRO_AND_OS_SWITCHING.md#switching-slots).
 
 ### From the Linux CLI (No External Computer Required)
 Use [`googlebook-switch-slot`](bin/googlebook-switch-slot) (or its alias `boot-android`):
@@ -162,23 +162,23 @@ Use [`googlebook-switch-slot`](bin/googlebook-switch-slot) (or its alias `boot-a
 # Check current active boot slot:
 sudo googlebook-switch-slot status
 
-# Reboot into Googlebook OS / Android 17 (Slot A):
-sudo boot-android a --reboot
+# Request one firmware try for Android (Slot A), as in the graphical menu:
+sudo boot-android android-once --reboot
 
 # Keep Slot B (Linux) active:
 sudo googlebook-switch-slot b
 ```
 
+`sudo boot-android a --reboot` makes Android the default across reboots.
+
 ### From Fastboot Bootloader Menu
 1. Reboot and hold Volume Down / select **Bootloader (Fastboot)** on screen.
-2. From any computer on USB or LAN:
+2. Use the Googlebook’s wired Ethernet address for TCP Fastboot. Check that Slot B still contains Linux after an Android update before selecting it.
    ```bash
-   # Boot Linux (Slot B):
-   fastboot --set-active=b && fastboot reboot
-
-   # Boot Googlebook OS / Android 17 (Slot A):
-   fastboot --set-active=a && fastboot reboot
+   read -rp "Googlebook Ethernet IP: " eth_ip
+   fastboot -s "tcp:$eth_ip:5554" --set-active=b && fastboot -s "tcp:$eth_ip:5554" reboot
    ```
+   To make Googlebook OS the default, use `--set-active=a`.
 
 ### Restoring Linux After an Android System Update (OTA)
 
@@ -222,7 +222,7 @@ sudo /usr/local/bin/googlebook-restore-slotb
 
 ## 6. Other Distributions and Experimental Windows Research
 
-- **[`googleboot-menu/`](googleboot-menu/README.md)**: Graphical DRM/KMS + `kexec` universal bootloader (`2880x1800` OLED) with live-editable themes (`theme.conf`), built-in LUKS2 passphrase modal, hotplug USB ISO scanner, and One-Shot Googlebook OS slot switching.
+- **[`googleboot-menu/`](googleboot-menu/README.md)**: Graphical DRM/KMS + `kexec` universal bootloader (`2880x1800` OLED) with live-editable themes (`theme.conf`), built-in LUKS2 passphrase modal, hotplug USB ISO scanner, and Googlebook OS slot switching.
 - **[`docs/USB_DEBUGGING_AND_TCP_FASTBOOT.md`](docs/USB_DEBUGGING_AND_TCP_FASTBOOT.md)**: Reverse-engineered Moonstone USB-C topology (`linkedDeviceUSBPortPaths: []`), Wireless ADB $\rightarrow$ TCP Fastboot (`tcp:<ETH_IP>:5554`) workflow, active Host-to-Host cables (`067b:27a7` / `18d1:5084`), and Depthcharge `fastboot_cmds` (`oem sha256`).
 - **[`docs/ANY_DISTRO_AND_OS_SWITCHING.md`](docs/ANY_DISTRO_AND_OS_SWITCHING.md)**: Requirements and limits for other distributions and OS switching.
 - **[`docs/WINDOWS_11_BARE_METAL_AND_CROSECBUS.md`](docs/WINDOWS_11_BARE_METAL_AND_CROSECBUS.md)**: Experimental Windows research. The builder emits a U-Boot ELF artifact, not a validated `kexec`-bootable bzImage.
